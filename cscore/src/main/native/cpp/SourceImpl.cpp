@@ -60,8 +60,12 @@ std::string_view SourceImpl::GetDescription(
 void SourceImpl::SetConnected(bool connected) {
   bool wasConnected = m_connected.exchange(connected);
   if (wasConnected && !connected) {
+    SWARNING("Source '{}' state: CONNECTED -> DISCONNECTED (time={}us)",
+             m_name, wpi::Now());
     m_notifier.NotifySource(*this, CS_SOURCE_DISCONNECTED);
   } else if (!wasConnected && connected) {
+    SWARNING("Source '{}' state: DISCONNECTED -> CONNECTED (time={}us)",
+             m_name, wpi::Now());
     m_notifier.NotifySource(*this, CS_SOURCE_CONNECTED);
   }
 }

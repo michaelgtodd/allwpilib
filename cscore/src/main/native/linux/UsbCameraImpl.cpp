@@ -420,6 +420,8 @@ void UsbCameraImpl::CameraThreadMain() {
   m_streaming = false;
 
   while (m_active) {
+    auto loopStartTime = wpi::Now();
+
     // If not connected, try to reconnect
     if (m_fd < 0) {
       DeviceConnect();
@@ -495,10 +497,16 @@ void UsbCameraImpl::CameraThreadMain() {
                 name.size(), base.str(), base.size(), event.mask);
         if (name == base) {
           if ((event.mask & IN_DELETE) != 0) {
+            SWARNING("inotify: device file '{}' DELETED for camera '{}' "
+                     "(path={}, time={}us)",
+                     name, GetName(), m_path, wpi::Now());
             wasStreaming = m_streaming;
             DeviceStreamOff();
             DeviceDisconnect();
           } else if ((event.mask & IN_CREATE) != 0) {
+            SWARNING("inotify: device file '{}' CREATED for camera '{}' "
+                     "(path={}, time={}us)",
+                     name, GetName(), m_path, wpi::Now());
             notified = true;
           }
         }
@@ -527,7 +535,10 @@ void UsbCameraImpl::CameraThreadMain() {
       buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
       buf.memory = V4L2_MEMORY_MMAP;
       if (DoIoctl(fd, VIDIOC_DQBUF, &buf) != 0) {
-        SWARNING("could not dequeue buffer");
+        int savedErrno = errno;
+        SWARNING(
+            "VIDIOC_DQBUF failed for '{}' (path={}, fd={}): {} (errno={})",
+            GetName(), m_path, fd, std::strerror(savedErrno), savedErrno);
         wasStreaming = m_streaming;
         DeviceStreamOff();
         DeviceDisconnect();
@@ -605,13 +616,23 @@ void UsbCameraImpl::CameraThreadMain() {
 
       // Requeue buffer
       if (DoIoctl(fd, VIDIOC_QBUF, &buf) != 0) {
-        SWARNING("could not requeue buffer");
+        int savedErrno = errno;
+        SWARNING(
+            "VIDIOC_QBUF failed for '{}' (path={}, fd={}): {} (errno={})",
+            GetName(), m_path, fd, std::strerror(savedErrno), savedErrno);
         wasStreaming = m_streaming;
         DeviceStreamOff();
         DeviceDisconnect();
         notified = true;  // device wasn't deleted, just error'ed
         continue;         // will reconnect
       }
+    }
+
+    // Loop iteration timing check
+    auto loopDurationUs = wpi::Now() - loopStartTime;
+    if (loopDurationUs > 1'000'000) {  // > 1 second
+      SWARNING("Camera '{}' loop iteration took {}ms (path={})", GetName(),
+               loopDurationUs / 1000, m_path);
     }
   }
 
@@ -626,13 +647,19 @@ void UsbCameraImpl::DeviceDisconnect() {
     return;  // already disconnected
   }
 
+  SWARNING("USB camera '{}' disconnecting (fd={}, path={})", GetName(), fd,
+           m_path);
+
   // Unmap buffers
   for (int i = 0; i < kNumBuffers; ++i) {
     m_buffers[i] = UsbCameraBuffer{};
   }
 
   // Close device
-  close(fd);
+  if (close(fd) != 0) {
+    SWARNING("close() failed for '{}' (path={}): {}", GetName(), m_path,
+             std::strerror(errno));
+  }
 
   // Notify
   SetConnected(false);
@@ -643,21 +670,29 @@ void UsbCameraImpl::DeviceConnect() {
     return;
   }
 
+  m_connectAttempts++;
+
   if (m_connectVerbose) {
-    SINFO("Attempting to connect to USB camera on {}", m_path);
+    SWARNING("Attempting to connect to USB camera '{}' on {} (attempt #{})",
+             GetName(), m_path, m_connectAttempts);
   }
 
   // Try to open the device
   SDEBUG3("opening device");
   int fd = open(m_path.c_str(), O_RDWR);
   if (fd < 0) {
+    if (m_connectAttempts == 1 || (m_connectAttempts % 10) == 0) {
+      SWARNING("open('{}') failed for '{}' (attempt #{}): {} (errno={})",
+               m_path, GetName(), m_connectAttempts, std::strerror(errno),
+               errno);
+    }
     return;
   }
   m_fd = fd;
 
-  if (m_connectVerbose) {
-    SINFO("Connected to USB camera on {}", m_path);
-  }
+  SWARNING("Connected to USB camera '{}' on {} after {} attempt(s) (time={}us)",
+           GetName(), m_path, m_connectAttempts, wpi::Now());
+  m_connectAttempts = 0;
 
   // Get capabilities
   SDEBUG3("getting capabilities");
@@ -805,6 +840,8 @@ bool UsbCameraImpl::DeviceStreamOff() {
   }
   int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   if (DoIoctl(fd, VIDIOC_STREAMOFF, &type) != 0) {
+    SWARNING("VIDIOC_STREAMOFF failed for '{}' (path={}): {} (errno={})",
+             GetName(), m_path, std::strerror(errno), errno);
     return false;
   }
   SDEBUG4("disabled streaming");

@@ -6,7 +6,9 @@
 
 #include <memory>
 
+#include <fmt/format.h>
 #include <wpi/StringExtras.h>
+#include <wpi/timestamp.h>
 #include <wpinet/EventLoopRunner.h>
 #include <wpinet/uv/FsEvent.h>
 #include <wpinet/uv/Timer.h>
@@ -35,6 +37,9 @@ void UsbCameraListener::Start() {
     m_impl->m_runner->ExecAsync([impl = m_impl.get()](wpi::uv::Loop& loop) {
       auto refreshTimer = wpi::uv::Timer::Create(loop);
       refreshTimer->timeout.connect([notifier = &impl->m_notifier] {
+        fmt::print(stderr,
+                   "[cscore-diag] UsbCamerasChanged event fired (time={}us)\n",
+                   wpi::Now());
         notifier->NotifyUsbCamerasChanged();
       });
       refreshTimer->Unreference();
@@ -42,6 +47,10 @@ void UsbCameraListener::Start() {
       auto devEvents = wpi::uv::FsEvent::Create(loop);
       devEvents->fsEvent.connect([refreshTimer](const char* fn, int flags) {
         if (wpi::starts_with(fn, "video")) {
+          fmt::print(stderr,
+                     "[cscore-diag] /dev fs event on '{}' flags={} "
+                     "(time={}us), scheduling UsbCamerasChanged in 200ms\n",
+                     fn, flags, wpi::Now());
           refreshTimer->Start(wpi::uv::Timer::Time(200));
         }
       });

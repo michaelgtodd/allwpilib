@@ -164,6 +164,9 @@ class UsbCameraImpl : public SourceImpl {
   bool m_ov9281_exposure{false};     // Arducam OV9281 exposure
   bool m_picamera{false};            // Raspberry Pi camera
 
+  // Diagnostic instrumentation
+  uint64_t m_connectAttempts{0};     // Reconnect attempt counter (reset on success)
+
   //
   // Variables protected by m_mutex
   //
